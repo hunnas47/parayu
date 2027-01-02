@@ -26,6 +26,11 @@ pub fn all() -> impl Iterator<Item = Model> {
     })
 }
 
+/// "ml" for "ML" or "malayalam".
+pub fn code(lang: &str) -> Option<&'static str> {
+    all().flat_map(|m| m.langs).find(|(c, n)| c.eq_ignore_ascii_case(lang) || n.eq_ignore_ascii_case(lang)).map(|(c, _)| c)
+}
+
 pub fn find(lang: &str) -> Option<Model> {
     all().find(|m| m.langs.iter().any(|(c, _)| *c == lang))
 }
@@ -84,5 +89,16 @@ mod tests {
         assert!(all().all(|m| m.sha256.len() == 64 && m.size > 1_000_000));
         assert_eq!(name("ml"), "Malayalam");
         assert!(find("xx").is_none());
+    }
+
+    #[test]
+    fn languages_by_code_or_name() {
+        for l in ["ml", "ML", "malayalam", "Malayalam"] {
+            assert_eq!(code(l), Some("ml"));
+        }
+        assert_eq!(code("xx"), None);
+        assert_eq!(code(""), None);
+        // no name may stand for another language's code
+        assert!(all().flat_map(|m| m.langs).all(|(c, n)| code(c) == Some(c) && code(n) == Some(c)));
     }
 }

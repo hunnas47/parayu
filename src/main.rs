@@ -175,6 +175,7 @@ fn my_words() -> Vec<String> {
 }
 
 fn save_words(words: &[String]) -> Res<()> {
+    fs::create_dir_all(data())?; // there is none before the setup
     let tmp = data().join("words.part");
     fs::write(&tmp, words.iter().map(|w| format!("{w}\n")).collect::<String>())?;
     Ok(fs::rename(tmp, data().join("words.txt"))?)
@@ -864,6 +865,7 @@ fn run() -> Res<()> {
             save_words(&all)?;
         }
         ["lang", l] => {
+            let l = models::code(l).unwrap_or(l);
             model_for(l)?;
             fs::write(data().join("lang"), l)?;
         }

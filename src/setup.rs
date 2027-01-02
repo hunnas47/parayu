@@ -53,31 +53,38 @@ fn ask(question: &str) -> Res<String> {
     Ok(s.trim().to_lowercase())
 }
 
+/// The codes of languages given by code or name, without repeats.
+fn codes<'a>(langs: impl Iterator<Item = &'a str>) -> Res<Vec<&'static str>> {
+    let codes: Vec<_> = langs.map(|l| models::code(l).ok_or_else(|| format!("There is no language \"{l}\"."))).collect::<Result<_, _>>()?;
+    Ok(crate::once_each(codes.into_iter()))
+}
+
 pub fn setup(args: &[&str]) -> Res<()> {
     let ready = tools();
     if !has("curl") {
         return Err("Install what is missing, then run this again.".into());
     }
     let typed = std::io::stdin().is_terminal();
-    let answer;
-    let langs: Vec<&str> = if !args.is_empty() {
-        args.to_vec()
+    let langs = if !args.is_empty() {
+        codes(args.iter().copied())?
     } else if typed {
         for m in models::all() {
             println!("{:>4} MB  {}", m.megabytes(), m.langs.iter().map(|(c, n)| format!("{n} ({c})")).collect::<Vec<_>>().join(", "));
         }
-        answer = ask("\nWhich languages? Codes, the main one first, e.g. \"ml en\":")?;
-        answer.split([' ', ',']).filter(|s| !s.is_empty()).collect()
+        println!();
+        loop {
+            let answer = ask("Which languages? The main one first, e.g. \"ml en\":")?;
+            match codes(answer.split([' ', ',']).filter(|s| !s.is_empty())) {
+                Ok(l) => break l,
+                Err(e) => println!("{e} Use the codes in brackets above."),
+            }
+        }
     } else {
         return Err("Which languages? e.g. mindu setup ml en".into());
     };
     if langs.is_empty() {
         return Err("No language chosen.".into());
     }
-    if let Some(l) = langs.iter().find(|l| models::find(l).is_none()) {
-        return Err(format!("There is no language \"{l}\".").into());
-    }
-    let langs = crate::once_each(langs.into_iter());
     for l in &langs {
         let m = models::find(l).unwrap();
         if !m.path().exists() {
@@ -113,6 +120,15 @@ fn taken(config: &str) -> Option<&str> {
     })
 }
 
+/// The modifier for i3 shortcuts: `$mod` if the config sets it, or else the one it moves windows with.
+fn modifier(config: &str) -> &str {
+    let mut lines = config.lines().map(|l| l.split_whitespace().collect::<Vec<_>>());
+    if lines.clone().any(|l| l.starts_with(&["set", "$mod"])) {
+        return "$mod";
+    }
+    lines.find_map(|l| if let ["floating_modifier", m, ..] = l[..] { Some(m) } else { None }).unwrap_or("Mod4")
+}
+
 fn shortcut(typed: bool) -> Res<()> {
     let exe = std::env::current_exe()?;
     let exe = exe.display();
@@ -126,11 +142,12 @@ fn shortcut(typed: bool) -> Res<()> {
     if config.contains(&format!("{exe}\n")) {
         return Ok(());
     }
+    let key = modifier(&config);
     let lines = format!(
         "\n# Voice typing (mindu): press to start, press again to stop\n\
          bindsym --release Control+space exec --no-startup-id {exe}\n\
-         bindsym --release $mod+Ctrl+space exec --no-startup-id {exe} lang next\n\
-         bindsym --release $mod+Ctrl+Escape exec --no-startup-id {exe} cancel\n"
+         bindsym --release {key}+Ctrl+space exec --no-startup-id {exe} lang next\n\
+         bindsym --release {key}+Ctrl+Escape exec --no-startup-id {exe} cancel\n"
     );
     if let Some(l) = taken(&config) {
         println!("\nCtrl+Space is already used in {}:\n  {l}\nPick other keys and add these lines yourself:\n{lines}", path.display());
@@ -151,7 +168,8 @@ fn add_to_i3(path: &Path, config: &str, lines: &str) -> Res<()> {
     fs::write(path, format!("{}\n{lines}", config.trim_end()))?;
     if !Command::new("i3").args(["-C", "-c"]).arg(path).stdout(Stdio::null()).status()?.success() {
         fs::write(path, config)?;
-        return Err("i3 did not accept the shortcut, so its config is as it was.".into());
+        println!("i3 did not accept the shortcut, so its config is as it was. To add it yourself, with other keys:\n{lines}");
+        return Ok(());
     }
     let _ = Command::new("i3-msg").args(["-q", "reload"]).status();
     println!("Added. The old config is in {}.", backup.display());
@@ -191,5 +209,20 @@ mod tests {
         assert!(taken("bindsym --release Control+space exec foo\n").is_some());
         assert!(taken("  bindsym Ctrl+Space exec foo").is_some());
         assert!(taken("# bindsym Control+space exec foo\nbindsym $mod+Ctrl+space exec x\nbindsym $mod+space exec y").is_none());
+    }
+
+    #[test]
+    fn uses_the_modifier_i3_knows() {
+        assert_eq!(modifier("set $mod Mod1\nfloating_modifier $mod\n"), "$mod");
+        assert_eq!(modifier("floating_modifier Mod1\n"), "Mod1");
+        assert_eq!(modifier("# set $mod Mod4\nset $super Mod4\n  floating_modifier $super normal\n"), "$super");
+        assert_eq!(modifier("set $mode resize\n"), "Mod4");
+    }
+
+    #[test]
+    fn languages_are_understood() {
+        assert_eq!(codes(["Malayalam", "EN", "ml"].into_iter()).unwrap(), ["ml", "en"]);
+        assert_eq!(codes(["ml", "xx"].into_iter()).unwrap_err().to_string(), "There is no language \"xx\".");
+        assert!(codes([].into_iter()).unwrap().is_empty());
     }
 }
